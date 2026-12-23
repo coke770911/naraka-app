@@ -23,7 +23,8 @@ a = Analysis(
     [str(project_root / "main.py")],
     pathex=[str(project_root)],
     binaries=[],
-    datas=[],
+    # MIT 授權要求散布時附上授權全文
+    datas=[(str(project_root / "LICENSE"), ".")],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},

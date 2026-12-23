@@ -1,6 +1,6 @@
 # Naraka 星格監控工具
 
-**版本 1.2.17**
+**版本 1.2.18** · 授權：[MIT License](LICENSE)
 
 監控 Steam 社群市場（appid `1203220`）上「謫星 / Star」系列商品的新上架，
 依**每個物品各自設定**的**價格上限**與**星格（Constellation）條件**篩選，
@@ -55,6 +55,20 @@
 ---
 
 ## 快速開始
+
+### 直接下載執行檔（不需安裝 Python）
+
+1. 到 [Releases 頁面](https://github.com/coke770911/naraka-app/releases/latest) 下載最新的
+   `NarakaStarMonitor-vX.Y.Z-win64.zip`。
+2. 解壓縮後執行資料夾內的 `NarakaStarMonitor.exe`（必須與 `_internal` 資料夾放在一起）。
+
+適用 Windows 10／11（64 位元）。執行檔未經數位簽章，首次執行時 Windows SmartScreen
+可能出現警告，按「其他資訊」→「仍要執行」即可。更新版本時直接以新資料夾取代舊的，
+設定與監控清單存在 `%LOCALAPPDATA%\NarakaStarMonitor`，不會受影響。
+
+> Releases 的執行檔不一定每個版本都會重新打包，版本可能略舊於原始碼。
+
+### 從原始碼執行
 
 ```powershell
 # 1. 建立虛擬環境
@@ -455,6 +469,11 @@ python assets/make_icon.py
 ---
 
 ## 版本紀錄
+
+### 1.2.18
+
+- **文件**：README 快速開始新增「直接下載執行檔」說明，可從 GitHub Releases 下載免安裝的 zip。
+- **MIT 授權宣告**：README 開頭標示授權、`naraka.__license__` 記載 `MIT`；之後打包的執行檔會把 `LICENSE` 一併放進 `_internal`。
 
 ### 1.2.17
 
