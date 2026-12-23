@@ -332,3 +332,31 @@ def test_baseline_saves_once_per_item(worker):
     assert worker._notifier.telegram == []
     assert len(calls) == 1
     assert worker._store.snapshot().notified[item_id]["S10000001"] == 9650.0
+
+
+# ── Telegram 送達失敗時的重試 ─────────────────────────────────
+def test_telegram_failure_is_retried_next_cycle_without_repeating_toast(worker):
+    """Telegram 失敗的掛單不可寫入去重紀錄，下一輪要重試；桌面通知只跳一次。"""
+    outcomes = [False, True]
+    sent: list[str] = []
+
+    def send_telegram(token: str, chat_id: str, text: str) -> bool:
+        sent.append(text)
+        return outcomes[len(sent) - 1] if len(sent) <= len(outcomes) else True
+
+    worker._notifier.send_telegram = send_telegram
+    cfg = worker._store.snapshot()
+    worker._dedupe.load(cfg.notified)
+
+    assert worker._cycle(cfg) == 1
+    assert worker._store.snapshot().notified == {}  # 失敗 → 未記錄
+    assert len(worker._bridge.of("toast")) == 1
+    assert any("下一輪掃描會重試" in text for text in worker._bridge.logs("error"))
+
+    assert worker._cycle(cfg) == 1  # 第二輪重試成功
+    assert len(sent) == 2
+    assert len(worker._bridge.of("toast")) == 1  # 桌面通知不重複
+    assert len(worker._store.snapshot().notified[cfg.items[0].id]) == 1
+
+    assert worker._cycle(cfg) == 0  # 已送達 → 之後視為已通知
+    assert len(sent) == 2

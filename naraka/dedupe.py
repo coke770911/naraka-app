@@ -32,6 +32,26 @@ class NotifyDedupe:
                     bucket.popitem(last=False)
                 self._items[str(item_id)] = bucket
 
+    def peek(self, item_id: str, listing_number: str, price: float) -> Tuple[str, Optional[float]]:
+        """只判斷狀態、不寫入紀錄；回傳值與 :meth:`observe` 相同。
+
+        通知確定送達後才呼叫 :meth:`observe` 寫入，送達失敗的掛單下一輪會再判為
+        ``new``／``changed`` 而重試。
+        """
+        current = _price_or_none(price)
+        if current is None:
+            raise ValueError("listing price 必須是有效數字")
+        with self._lock:
+            bucket = self._items.get(item_id)
+            if bucket is None or listing_number not in bucket:
+                return "new", None
+            previous = bucket[listing_number]
+            if previous is None:
+                return "baseline", None
+            if previous == current:
+                return "same", previous
+            return "changed", previous
+
     def observe(self, item_id: str, listing_number: str, price: float) -> Tuple[str, Optional[float]]:
         """記錄目前價格並回傳 ``new``、``same``、``changed`` 或 ``baseline``。
 

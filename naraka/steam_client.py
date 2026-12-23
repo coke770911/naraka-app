@@ -13,6 +13,11 @@ import requests
 from .models import AppConfig
 
 BACKOFF_BASE = (30, 60, 120)
+#: 5xx 是 Steam 端故障而非限速：少量重試後短暫暫停即可，不必進入完整的限速冷卻
+SERVER_ERROR_MAX_RETRIES = 2
+SERVER_ERROR_PAUSE_SEC = 120
+COOLDOWN_RATE_LIMIT = "限速冷卻"
+COOLDOWN_SERVER_ERROR = "伺服器錯誤暫停"
 JSON_HEADERS = {
     "Accept": "application/json, text/javascript, */*; q=0.01",
     "Referer": "https://steamcommunity.com/market/",
@@ -25,8 +30,16 @@ class SteamError(RuntimeError):
     """Steam 回應失敗。"""
 
 
-class RateLimitedError(SteamError):
+class SteamCooldownError(SteamError):
+    """已進入暫停期，期間不應再送出任何請求（本輪掃描應中止）。"""
+
+
+class RateLimitedError(SteamCooldownError):
     """被 Steam 限速（429），已進入冷卻。"""
+
+
+class SteamUnavailableError(SteamCooldownError):
+    """Steam 伺服器錯誤（5xx）重試後仍失敗，短暫暫停。"""
 
 
 class SteamClient:
@@ -44,6 +57,7 @@ class SteamClient:
         self._cfg: Optional[AppConfig] = None
         self._last_request: float = 0.0
         self._cooldown_until: float = 0.0
+        self._cooldown_label: str = COOLDOWN_RATE_LIMIT
 
     # ── 設定 ────────────────────────────────────────────────────
     def apply(self, cfg: AppConfig) -> None:
@@ -71,11 +85,18 @@ class SteamClient:
     def in_cooldown(self) -> bool:
         return self.cooldown_remaining > 0
 
-    def set_cooldown(self, seconds: float) -> None:
+    @property
+    def cooldown_label(self) -> str:
+        """目前暫停的原因（「限速冷卻」或「伺服器錯誤暫停」），供日誌與狀態列顯示。"""
+        return self._cooldown_label
+
+    def set_cooldown(self, seconds: float, label: str = COOLDOWN_RATE_LIMIT) -> None:
         with self._lock:
-            self._cooldown_until = max(
-                self._cooldown_until, time.monotonic() + max(0.0, seconds)
-            )
+            until = time.monotonic() + max(0.0, seconds)
+            # 已在較長的暫停期內時保留原本的結束時間與原因
+            if until > self._cooldown_until:
+                self._cooldown_until = until
+                self._cooldown_label = label
 
     def aborted(self) -> bool:
         return self._stop.is_set()
@@ -99,8 +120,13 @@ class SteamClient:
             if self._stop.is_set():
                 raise SteamError("已停止")
             if self.in_cooldown():
-                raise RateLimitedError(
-                    f"Steam 限速冷卻中，剩 {self.cooldown_remaining} 秒"
+                error = (
+                    SteamUnavailableError
+                    if self._cooldown_label == COOLDOWN_SERVER_ERROR
+                    else RateLimitedError
+                )
+                raise error(
+                    f"Steam {self._cooldown_label}中，剩 {self.cooldown_remaining} 秒"
                 )
             self._wait_gap(cfg)
             try:
@@ -117,8 +143,19 @@ class SteamClient:
                 attempt += 1
                 continue
 
-            if resp.status_code == 429 or 500 <= resp.status_code < 600:
-                if attempt >= cfg.crawler.max_retries:
+            server_error = 500 <= resp.status_code < 600
+            if resp.status_code == 429 or server_error:
+                max_retries = cfg.crawler.max_retries
+                if server_error:
+                    max_retries = min(max_retries, SERVER_ERROR_MAX_RETRIES)
+                if attempt >= max_retries:
+                    if server_error:
+                        pause = min(SERVER_ERROR_PAUSE_SEC, cfg.crawler.cooldown_sec)
+                        self.set_cooldown(pause, COOLDOWN_SERVER_ERROR)
+                        raise SteamUnavailableError(
+                            f"Steam 伺服器錯誤（HTTP {resp.status_code}），"
+                            f"暫停 {pause} 秒後再試"
+                        )
                     self.set_cooldown(cfg.crawler.cooldown_sec)
                     raise RateLimitedError(
                         f"Steam 限速（HTTP {resp.status_code}），"
@@ -128,7 +165,7 @@ class SteamClient:
                 self._log(
                     "warn",
                     f"Steam 回應 HTTP {resp.status_code}，{wait} 秒後重試"
-                    f"（{attempt + 1}/{cfg.crawler.max_retries}）",
+                    f"（{attempt + 1}/{max_retries}）",
                 )
                 if self._sleep(wait):
                     raise SteamError("已停止")

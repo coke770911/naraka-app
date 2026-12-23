@@ -12,7 +12,7 @@ from __future__ import annotations
 import random
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .config_store import ConfigStore
 from .dedupe import NotifyDedupe
@@ -20,7 +20,7 @@ from .filters import evaluate_listing
 from .models import AppConfig, ItemEntry, Listing, listing_page_url, listing_ssr_url
 from .notifiers import Notifier, format_telegram_message
 from .ssr_parser import PAGE_SIZE, PageResult, SSRParseError, parse_listings_json, parse_ssr_page
-from .steam_client import RateLimitedError, SteamClient, SteamError
+from .steam_client import SteamClient, SteamCooldownError, SteamError
 
 # Steam 列表依「價格（由低至高）」排序，但含手續費的顯示價有少量逆序（實測約 2.4%），
 # 因此整頁最低價超過上限一段餘裕後才停止翻頁。
@@ -45,6 +45,8 @@ class CrawlerWorker(threading.Thread):
         self._stop = threading.Event()
         self._once = threading.Event()
         self._dedupe = NotifyDedupe()
+        # Telegram 失敗而等待重試的掛單：桌面通知只在第一次嘗試時顯示，避免每輪洗版
+        self._toasted: Set[Tuple[str, str, float]] = set()
         self._client = SteamClient(log=self._log, stop_event=self._stop)
 
     # ── 控制 ────────────────────────────────────────────────────
@@ -68,9 +70,9 @@ class CrawlerWorker(threading.Thread):
             hits = 0
             try:
                 hits = self._cycle(cfg)
-            except RateLimitedError as exc:
-                self._log("warn", f"{exc}；暫停到冷卻結束")
-                self._bridge.post("cooldown", seconds=self._client.cooldown_remaining)
+            except SteamCooldownError as exc:
+                self._log("warn", f"{exc}；暫停期間不送出請求")
+                self._post_cooldown()
             except SteamError as exc:
                 self._log("error", f"Steam 錯誤：{exc}")
             except Exception as exc:  # 任何單輪錯誤都不能讓執行緒死掉
@@ -85,7 +87,7 @@ class CrawlerWorker(threading.Thread):
             delay = random.uniform(
                 cfg.crawler.interval_min_sec, cfg.crawler.interval_max_sec
             )
-            # 限速冷卻尚未結束時，把等待時間拉到冷卻之後，避免整輪只換來錯誤
+            # 暫停期尚未結束時，把等待時間拉到結束之後，避免整輪只換來錯誤
             cooldown = self._client.cooldown_remaining
             if cooldown > 0:
                 delay = max(delay, float(cooldown) + 1.0)
@@ -113,14 +115,13 @@ class CrawlerWorker(threading.Thread):
         for item in items:
             if self._stop.is_set():
                 break
-            if self._client.in_cooldown():  # 限速 → 直接中止本輪，不再打任何請求
+            if self._client.in_cooldown():  # 暫停期 → 直接中止本輪，不再打任何請求
                 self._log(
                     "warn",
-                    f"Steam 限速冷卻中（剩 {self._client.cooldown_remaining} 秒），本輪中止",
+                    f"Steam {self._client.cooldown_label}中"
+                    f"（剩 {self._client.cooldown_remaining} 秒），本輪中止",
                 )
-                self._bridge.post(
-                    "cooldown", seconds=self._client.cooldown_remaining
-                )
+                self._post_cooldown()
                 return hits
             hits += self._process_item(cfg, item)
             delay = random.uniform(cfg.crawler.delay_min_sec, cfg.crawler.delay_max_sec)
@@ -129,6 +130,13 @@ class CrawlerWorker(threading.Thread):
 
         self._log("info", f"── 掃描結束（{time.time() - started:.1f} 秒）──")
         return hits
+
+    def _post_cooldown(self) -> None:
+        self._bridge.post(
+            "cooldown",
+            seconds=self._client.cooldown_remaining,
+            label=self._client.cooldown_label,
+        )
 
     def _process_item(self, cfg: AppConfig, item: ItemEntry) -> int:
         label = item.display
@@ -142,7 +150,7 @@ class CrawlerWorker(threading.Thread):
         # ① 詳細爬取
         try:
             listings, truncated = self._scrape(cfg, item)
-        except RateLimitedError:
+        except SteamCooldownError:
             raise
         except SteamError as exc:
             self._log("error", f"{label}｜爬取失敗：{exc}")
@@ -194,13 +202,15 @@ class CrawlerWorker(threading.Thread):
             return 0
 
         # ③ 通知：相同序號且同價略過；同序號改價時重新通知。
+        # 先以 peek 判斷，通知確定送達才寫入去重紀錄；Telegram 失敗的掛單下一輪重試。
         notified = 0
         baseline_added = False
         for listing, result in matched:
-            state, old_price = self._dedupe.observe(
+            state, old_price = self._dedupe.peek(
                 item.id, listing.listing_number, listing.price_ntd
             )
             if state == "baseline":
+                self._dedupe.observe(item.id, listing.listing_number, listing.price_ntd)
                 self._log(
                     "info",
                     f"    ↷ {listing.summary()}｜舊紀錄建立價格基準，略過",
@@ -217,9 +227,13 @@ class CrawlerWorker(threading.Thread):
                 "hit",
                 f"★ 命中 {label}｜{listing.summary()}{price_change}｜{result.reason_text()}",
             )
-            self._notify(cfg, item, listing, state == "changed", old_price)
+            delivered = self._notify(cfg, item, listing, state == "changed", old_price)
+            if delivered:
+                self._dedupe.observe(item.id, listing.listing_number, listing.price_ntd)
+                self._save_notified()
+                baseline_added = False  # 已一併存檔
             notified += 1
-        if baseline_added and not notified:  # 有通知時 _notify 已存檔
+        if baseline_added:
             self._save_notified()
 
         self._bridge.post(
@@ -258,7 +272,8 @@ class CrawlerWorker(threading.Thread):
     def _notify(
         self, cfg: AppConfig, item: ItemEntry, listing: Listing,
         price_changed: bool = False, old_price: Optional[float] = None,
-    ) -> None:
+    ) -> bool:
+        """發送通知；回傳 False 代表 Telegram 未送達，呼叫端不可寫入去重紀錄。"""
         title = f"💰 {item.display} 價格變動！" if price_changed else f"🎯 {item.display} 新上架！"
         price_note = (
             f"價格變動: NT${old_price:,.2f} → {listing.price_text}\n"
@@ -270,11 +285,14 @@ class CrawlerWorker(threading.Thread):
             f"序號: {listing.listing_number or '?'}\n"
             f"伺服器: {listing.available_server or '?'}\n{listing.url}"
         )
-        if cfg.desktop_notify:
-            # 桌面通知會建立 Win32 視窗，交回主執行緒執行較安全
-            self._bridge.post("toast", title=title, message=message)
-        # 工作列閃爍與桌面通知無關，一律通知；要不要閃由 UI 端開關決定
-        self._bridge.post("attention")
+        # 同一筆掛單（同價）因 Telegram 失敗而重試時，不重複跳桌面通知與閃爍
+        toast_key = (item.id, listing.listing_number, listing.price_ntd)
+        if toast_key not in self._toasted:
+            if cfg.desktop_notify:
+                # 桌面通知會建立 Win32 視窗，交回主執行緒執行較安全
+                self._bridge.post("toast", title=title, message=message)
+            # 工作列閃爍與桌面通知無關，一律通知；要不要閃由 UI 端開關決定
+            self._bridge.post("attention")
 
         if cfg.telegram.usable:
             ok = self._notifier.send_telegram(
@@ -284,13 +302,17 @@ class CrawlerWorker(threading.Thread):
             )
             self._log(
                 "sent" if ok else "error",
-                f"    ↪ Telegram {'已通知' if ok else '通知失敗'}"
+                f"    ↪ Telegram {'已通知' if ok else '通知失敗，下一輪掃描會重試'}"
                 f"：{listing.listing_number}",
             )
+            if not ok:
+                self._toasted.add(toast_key)
+                return False
         else:
             self._log("info", "    ↪ Telegram 未啟用或設定不完整，略過")
 
-        self._save_notified()
+        self._toasted.discard(toast_key)
+        return True
 
     def _save_notified(self) -> None:
         self._store.save_notified(self._dedupe.to_dict())
@@ -367,7 +389,7 @@ class CrawlerWorker(threading.Thread):
         """嘗試舊版 JSON 端點，並回傳失敗原因以利判斷 Steam 的實際回應。"""
         try:
             payload = self._client.get_json(listing_page_url(item.hash_name, start=start))
-        except RateLimitedError:
+        except SteamCooldownError:
             raise
         except SteamError as exc:
             return None, str(exc)

@@ -9,9 +9,10 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import tkinter.messagebox as messagebox
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 
@@ -53,6 +54,7 @@ class NarakaApp(ctk.CTk):
         # Notifier 可能在背景執行緒送出日誌 → 一律經由 bridge 回到主執行緒
         self.notifier = Notifier(log=lambda lv, msg: self.bridge.post("log", level=lv, text=msg))
         self._worker: Optional[CrawlerWorker] = None
+        self._telegram_busy: bool = False
         self._autosave_job: Optional[str] = None
         self._rows: Dict[str, ItemRow] = {}
         self._selected_id: Optional[str] = None
@@ -365,14 +367,16 @@ class NarakaApp(ctk.CTk):
         row += 1
         btns = ctk.CTkFrame(wrapper, fg_color="transparent")
         btns.grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 10))
-        ctk.CTkButton(
+        self.btn_fetch_chat = ctk.CTkButton(
             btns, text="取得 Chat ID", font=(FONT, 12), width=130, height=30,
             fg_color="#3b4a5a", hover_color="#4a5c6e", command=self._fetch_chat_id,
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
+        )
+        self.btn_fetch_chat.pack(side="left", padx=(0, 8))
+        self.btn_test_telegram = ctk.CTkButton(
             btns, text="發送測試訊息", font=(FONT, 12), width=130, height=30,
             fg_color="#3b4a5a", hover_color="#4a5c6e", command=self._test_telegram,
-        ).pack(side="left")
+        )
+        self.btn_test_telegram.pack(side="left")
 
         # 桌面通知
         row += 1
@@ -972,6 +976,8 @@ class NarakaApp(ctk.CTk):
         self.bridge.register("attention", self._on_attention)
         self.bridge.register("cooldown", self._on_cooldown)
         self.bridge.register("slots_detected", self._on_slots_detected)
+        self.bridge.register("chat_ids_done", self._on_chat_ids_done)
+        self.bridge.register("telegram_test_done", self._on_telegram_test_done)
 
     def _on_log(self, payload: dict) -> None:
         self.log_box.append(payload.get("text", ""), payload.get("level", "info"))
@@ -1052,7 +1058,8 @@ class NarakaApp(ctk.CTk):
 
     def _on_cooldown(self, payload: dict) -> None:
         seconds = int(payload.get("seconds", 0))
-        self.lbl_current.configure(text=f"Steam 限速冷卻中（{seconds} 秒）")
+        label = str(payload.get("label") or "限速冷卻")
+        self.lbl_current.configure(text=f"Steam {label}中（{seconds} 秒）")
 
     # ── 倒數 ────────────────────────────────────────────────────
     def _tick(self) -> None:
@@ -1072,13 +1079,43 @@ class NarakaApp(ctk.CTk):
     # ══════════════════════════════════════════════════════════
     # Telegram 輔助
     # ══════════════════════════════════════════════════════════
+    # 網路請求一律放到背景執行緒，結果經 bridge 回到主執行緒，避免視窗在逾時期間無回應
+    def _run_telegram_task(self, task: Callable[[], None]) -> bool:
+        """在背景執行 Telegram 請求；已有請求進行中時回傳 False（防止重複送出）。"""
+        if self._telegram_busy:
+            return False
+        self._telegram_busy = True
+        for button in (self.btn_fetch_chat, self.btn_test_telegram):
+            button.configure(state="disabled")
+        threading.Thread(target=task, daemon=True, name="naraka-telegram").start()
+        return True
+
+    def _telegram_task_finished(self) -> None:
+        self._telegram_busy = False
+        for button in (self.btn_fetch_chat, self.btn_test_telegram):
+            button.configure(state="normal")
+
     def _fetch_chat_id(self) -> None:
+        if self._telegram_busy:
+            return
         token = self.entry_token.get().strip()
         if not token:
             self.log_box.append("請先填寫 Bot Token", "warn")
             return
-        self.log_box.append("正在向 Telegram 查詢 Chat ID…", "info")
-        chat_ids = self.notifier.fetch_chat_ids(token)
+
+        def task() -> None:
+            chat_ids: List[str] = []
+            try:
+                chat_ids = self.notifier.fetch_chat_ids(token)
+            finally:
+                self.bridge.post("chat_ids_done", chat_ids=chat_ids)
+
+        if self._run_telegram_task(task):
+            self.log_box.append("正在向 Telegram 查詢 Chat ID…", "info")
+
+    def _on_chat_ids_done(self, payload: dict) -> None:
+        self._telegram_task_finished()
+        chat_ids: List[str] = list(payload.get("chat_ids") or [])
         if not chat_ids:
             self.log_box.append(
                 "查無 Chat ID：請先在 Telegram 對你的 Bot 傳送一句訊息，再按一次「取得 Chat ID」",
@@ -1091,13 +1128,28 @@ class NarakaApp(ctk.CTk):
         self.log_box.append(f"已填入 Chat ID：{chat_ids[-1]}（共 {len(chat_ids)} 個）", "sent")
 
     def _test_telegram(self) -> None:
+        if self._telegram_busy:
+            return
         cfg = self.store.snapshot().telegram
         if not cfg.usable:
             self.log_box.append("Telegram 設定不完整（需 Token、Chat ID 並啟用）", "warn")
             return
-        ok = self.notifier.send_telegram(
-            cfg.token, cfg.chat_id, "✅ Naraka 星格監控：Telegram 通知測試成功。"
-        )
+
+        def task() -> None:
+            ok = False
+            try:
+                ok = self.notifier.send_telegram(
+                    cfg.token, cfg.chat_id, "✅ Naraka 星格監控：Telegram 通知測試成功。"
+                )
+            finally:
+                self.bridge.post("telegram_test_done", ok=ok)
+
+        if self._run_telegram_task(task):
+            self.log_box.append("正在發送測試訊息…", "info")
+
+    def _on_telegram_test_done(self, payload: dict) -> None:
+        self._telegram_task_finished()
+        ok = bool(payload.get("ok"))
         self.log_box.append("測試訊息已送出" if ok else "測試訊息發送失敗", "sent" if ok else "error")
 
     def _clear_notified(self) -> None:
