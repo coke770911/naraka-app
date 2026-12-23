@@ -1,6 +1,6 @@
 # Naraka 星格監控工具
 
-**版本 1.2.19** · 授權：[MIT License](LICENSE)
+**版本 1.3.0** · 授權：[MIT License](LICENSE)
 
 監控 Steam 社群市場（appid `1203220`）上「謫星 / Star」系列商品的新上架，
 依**每個物品各自設定**的**價格上限**與**星格（Constellation）條件**篩選，
@@ -58,12 +58,13 @@
 
 ### 直接下載執行檔（不需安裝 Python）
 
-1. 到 [Releases 頁面](https://github.com/coke770911/naraka-app/releases/latest) 下載最新的
-   `NarakaStarMonitor-vX.Y.Z-win64.zip`。
-2. 解壓縮後執行資料夾內的 `NarakaStarMonitor.exe`（必須與 `_internal` 資料夾放在一起）。
+到 [Releases 頁面](https://github.com/coke770911/naraka-app/releases/latest) 下載
+`NarakaStarMonitor.exe`（[最新版直接下載](https://github.com/coke770911/naraka-app/releases/latest/download/NarakaStarMonitor.exe)），
+直接執行即可，不需要解壓縮或安裝。
 
 適用 Windows 10／11（64 位元）。執行檔未經數位簽章，首次執行時 Windows SmartScreen
-可能出現警告，按「其他資訊」→「仍要執行」即可。更新版本時直接以新資料夾取代舊的，
+可能出現警告，按「其他資訊」→「仍要執行」即可。單一執行檔啟動時要先自我解壓，
+開啟約需數秒。更新版本時直接以新的 exe 取代舊的，
 設定與監控清單存在 `%LOCALAPPDATA%\NarakaStarMonitor`，不會受影響。
 
 > 只有推送版本標籤的版本才會打包發行，Releases 的版本可能略舊於原始碼。
@@ -293,7 +294,7 @@ Chat ID 不是憑證，為方便辨識直接顯示。
 | `main.py` | 28 | 進入點，包住例外處理 |
 | `.github/workflows/build.yml` | 82 | GitHub Actions：測試、打包與建立 Release |
 | `.github/scripts/release_notes.py` | 49 | 從 README 版本紀錄產生 Release 說明 |
-| `build.spec` | 62 | PyInstaller 打包設定（onedir） |
+| `build.spec` | 62 | PyInstaller 打包設定（onefile，單一執行檔） |
 | `assets/make_icon.py` | 132 | 程式化產生 `icon.ico` / `icon.png` |
 | `naraka/single_instance.py` | 95 | 單一執行個體保護（Windows 具名 Mutex；重複開啟時切到既有視窗） |
 | `naraka/paths.py` | 30 | 資料目錄解析（`%LOCALAPPDATA%\NarakaStarMonitor`） |
@@ -434,7 +435,7 @@ pip install pyinstaller
 pyinstaller build.spec --noconfirm
 ```
 
-輸出 `dist\NarakaStarMonitor\NarakaStarMonitor.exe`（onedir 啟動較快），
+輸出單一執行檔 `dist\NarakaStarMonitor.exe`（onefile，啟動時先解壓到暫存目錄），
 並自動套用 `assets\icon.ico`（16~256 多尺寸）為程式圖示。
 
 ### 自動打包與發行（GitHub Actions）
@@ -444,14 +445,14 @@ pyinstaller build.spec --noconfirm
 | 觸發時機 | 動作 |
 | --- | --- |
 | push 到 `main`、開 PR | 只跑測試 |
-| 推送版本標籤（如 `v1.2.19`） | 測試通過後打包，壓成 `NarakaStarMonitor-vX.Y.Z-win64.zip`，建立同版本的 Release 並附上 `LICENSE` |
+| 推送版本標籤（如 `v1.3.0`） | 測試通過後打包成單一 `NarakaStarMonitor.exe`，建立同版本的 Release 並附上 `LICENSE` |
 | 在 Actions 頁面手動執行（Run workflow） | 同上，版本取自 `naraka/__init__.py`，標籤由 Release 自動建立 |
 
 發行新版的方式（版本號已更新並 push 之後）：
 
 ```powershell
-git tag v1.2.19
-git push origin v1.2.19
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 標籤必須與 `naraka/__init__.py` 的 `__version__` 一致，且該版本的 Release 不可已存在，
@@ -492,6 +493,12 @@ python assets/make_icon.py
 ---
 
 ## 版本紀錄
+
+### 1.3.0
+
+- **改為單一執行檔**：打包由資料夾式（onedir）改為單一 `NarakaStarMonitor.exe`（onefile），Release 直接提供 exe，下載後不需解壓縮。代價是啟動時要先自我解壓，開啟約慢數秒。
+- **停用 UPX 壓縮**：降低單一執行檔被防毒軟體誤判的機率。
+- 1.2.19 以前的 Release 仍是 zip（解壓後 exe 需與 `_internal` 資料夾放在一起）。
 
 ### 1.2.19
 

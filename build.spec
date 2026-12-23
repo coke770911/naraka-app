@@ -3,7 +3,8 @@
 
     pyinstaller build.spec --noconfirm
 
-產生 dist/NarakaStarMonitor/NarakaStarMonitor.exe（onedir 啟動較快）。
+產生單一檔案 dist/NarakaStarMonitor.exe（onefile）：下載後直接執行，不需要其他檔案。
+啟動時會先解壓到暫存目錄，因此比資料夾式（onedir）慢幾秒。
 """
 
 from pathlib import Path
@@ -38,26 +39,19 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name="NarakaStarMonitor",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # 單一執行檔再經 UPX 壓縮容易被防毒軟體誤判，因此不使用
+    upx=False,
+    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     icon=str(project_root / "assets" / "icon.ico")
     if (project_root / "assets" / "icon.ico").exists()
     else None,
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name="NarakaStarMonitor",
 )
