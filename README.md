@@ -1,6 +1,6 @@
 # Naraka 星格監控工具
 
-**版本 1.2.18** · 授權：[MIT License](LICENSE)
+**版本 1.2.19** · 授權：[MIT License](LICENSE)
 
 監控 Steam 社群市場（appid `1203220`）上「謫星 / Star」系列商品的新上架，
 依**每個物品各自設定**的**價格上限**與**星格（Constellation）條件**篩選，
@@ -66,7 +66,7 @@
 可能出現警告，按「其他資訊」→「仍要執行」即可。更新版本時直接以新資料夾取代舊的，
 設定與監控清單存在 `%LOCALAPPDATA%\NarakaStarMonitor`，不會受影響。
 
-> Releases 的執行檔不一定每個版本都會重新打包，版本可能略舊於原始碼。
+> 只有推送版本標籤的版本才會打包發行，Releases 的版本可能略舊於原始碼。
 
 ### 從原始碼執行
 
@@ -291,6 +291,8 @@ Chat ID 不是憑證，為方便辨識直接顯示。
 | 檔案 | 行數 | 職責 |
 | --- | ---: | --- |
 | `main.py` | 28 | 進入點，包住例外處理 |
+| `.github/workflows/build.yml` | 82 | GitHub Actions：測試、打包與建立 Release |
+| `.github/scripts/release_notes.py` | 49 | 從 README 版本紀錄產生 Release 說明 |
 | `build.spec` | 62 | PyInstaller 打包設定（onedir） |
 | `assets/make_icon.py` | 132 | 程式化產生 `icon.ico` / `icon.png` |
 | `naraka/single_instance.py` | 95 | 單一執行個體保護（Windows 具名 Mutex；重複開啟時切到既有視窗） |
@@ -435,6 +437,27 @@ pyinstaller build.spec --noconfirm
 輸出 `dist\NarakaStarMonitor\NarakaStarMonitor.exe`（onedir 啟動較快），
 並自動套用 `assets\icon.ico`（16~256 多尺寸）為程式圖示。
 
+### 自動打包與發行（GitHub Actions）
+
+`.github/workflows/build.yml` 會在 GitHub 的 Windows 主機上執行：
+
+| 觸發時機 | 動作 |
+| --- | --- |
+| push 到 `main`、開 PR | 只跑測試 |
+| 推送版本標籤（如 `v1.2.19`） | 測試通過後打包，壓成 `NarakaStarMonitor-vX.Y.Z-win64.zip`，建立同版本的 Release 並附上 `LICENSE` |
+| 在 Actions 頁面手動執行（Run workflow） | 同上，版本取自 `naraka/__init__.py`，標籤由 Release 自動建立 |
+
+發行新版的方式（版本號已更新並 push 之後）：
+
+```powershell
+git tag v1.2.19
+git push origin v1.2.19
+```
+
+標籤必須與 `naraka/__init__.py` 的 `__version__` 一致，且該版本的 Release 不可已存在，
+否則流程會失敗而不會覆蓋舊的發行。Release 說明由 `.github/scripts/release_notes.py`
+從本檔「版本紀錄」中該版本的段落產生。
+
 ### 重新產生圖示
 
 圖示由程式繪製，不需另外準備素材。若想調色或改形狀：
@@ -469,6 +492,10 @@ python assets/make_icon.py
 ---
 
 ## 版本紀錄
+
+### 1.2.19
+
+- **GitHub Actions**：push 與 PR 自動跑測試；推送版本標籤或手動執行時自動打包執行檔、壓成 zip 並建立 Release（含 `LICENSE`）。
 
 ### 1.2.18
 
