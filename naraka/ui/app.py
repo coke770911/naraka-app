@@ -16,7 +16,7 @@ from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 
-from .. import __version__
+from .. import WINDOW_TITLE
 from ..config_store import ConfigStore
 from ..crawler import CrawlerWorker
 from ..filelog import append_log
@@ -45,7 +45,7 @@ class NarakaApp(ctk.CTk):
         ctk.set_default_color_theme("blue")
         super().__init__()
 
-        self.title(f"Naraka 星格監控工具  v{__version__}")
+        self.title(WINDOW_TITLE)
         self.geometry("1120x760")
         self.minsize(980, 660)
 

@@ -1,6 +1,6 @@
 # Naraka 星格監控工具
 
-**版本 1.2.16**
+**版本 1.2.17**
 
 監控 Steam 社群市場（appid `1203220`）上「謫星 / Star」系列商品的新上架，
 依**每個物品各自設定**的**價格上限**與**星格（Constellation）條件**篩選，
@@ -279,6 +279,7 @@ Chat ID 不是憑證，為方便辨識直接顯示。
 | `main.py` | 28 | 進入點，包住例外處理 |
 | `build.spec` | 62 | PyInstaller 打包設定（onedir） |
 | `assets/make_icon.py` | 132 | 程式化產生 `icon.ico` / `icon.png` |
+| `naraka/single_instance.py` | 95 | 單一執行個體保護（Windows 具名 Mutex；重複開啟時切到既有視窗） |
 | `naraka/paths.py` | 30 | 資料目錄解析（`%LOCALAPPDATA%\NarakaStarMonitor`） |
 | `naraka/models.py` | 545 | `Listing` / `Criteria`（含 `loose()`、`ANY(-1)` 不關心、v1→v2 遷移）/ 各設定資料類別、星格解析、URL 組裝 |
 | `naraka/config_store.py` | 86 | `config.json` 讀寫（原子寫入 + RLock 執行緒安全） |
@@ -438,6 +439,7 @@ python assets/make_icon.py
 
 | 現象 | 處理方式 |
 | --- | --- |
+| 點兩下程式沒有出現新視窗 | 程式已在執行中（同時只能開一個），已開啟的視窗會被帶到前景 |
 | 日誌出現「Steam 限速冷卻中」 | 正常保護行為，等冷卻結束；建議再把請求間隔調大 |
 | 日誌出現「Steam 伺服器錯誤暫停中」 | Steam 端暫時故障（HTTP 5xx），與請求頻率無關；2 分鐘後自動恢復掃描 |
 | 日誌出現「Telegram 通知失敗，下一輪掃描會重試」 | 檢查網路與 Token／Chat ID；修正後下一輪會補發，不需清除已通知紀錄 |
@@ -453,6 +455,10 @@ python assets/make_icon.py
 ---
 
 ## 版本紀錄
+
+### 1.2.17
+
+- **單一執行個體保護**：重複開啟程式時不再出現第二個視窗，改為把已開啟的視窗還原並帶到前景。避免兩個視窗同時寫入 `config.json`／`monitor.db` 並重複通知。
 
 ### 1.2.16
 
